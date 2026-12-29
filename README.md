@@ -107,6 +107,14 @@ File APK sau khi build nằm tại:
 - `app-host/build/outputs/apk/debug/app-host-debug.apk`
 - `app-remote/build/outputs/apk/debug/app-remote-debug.apk`
 
+### Phát hành APK lên GitHub Releases (Tự động)
+Repository đã cấu hình GitHub Actions ([release.yml](./.github/workflows/release.yml)). Khi gắn tag phiên bản bắt đầu bằng `v` và push lên GitHub, hệ thống sẽ tự động chạy test, build 2 file APK và tạo Release mới:
+
+```bash
+git tag v1.0.0
+git push origin v1.0.0
+```
+
 ---
 
 ## Hướng dẫn sử dụng nhanh
