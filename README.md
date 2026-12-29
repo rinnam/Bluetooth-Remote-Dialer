@@ -2,11 +2,6 @@
 
 Hệ thống gồm **2 ứng dụng Android** hoạt động hoàn toàn **Offline** qua kết nối **Bluetooth Classic (RFCOMM/SPP)**, cho phép dùng một thiết bị Android (**SimLink Dialer**) để quay số, chọn SIM, điều khiển cuộc gọi/loa, mở Zalo, đồng bộ lịch sử cuộc gọi và đồng bộ clipboard tự động 2 chiều với một thiết bị Android khác có gắn SIM (**SimLink Hub**).
 
-> Tài liệu đặc tả kỹ thuật:
-> - Kiến trúc cốt lõi (v1): [technical-specification---bluetooth-remote-dialer.md](./technical-specification---bluetooth-remote-dialer.md)
-> - Nâng cấp tính năng (v2.0): [upgrade-specification-v2---bluetooth-remote-dialer.md](./upgrade-specification-v2---bluetooth-remote-dialer.md)
-> - Tự động Clipboard & Giao diện Material 3 (v3.0): [upgrade-specification-v3---auto-clipboard-ui-overhaul.md](./upgrade-specification-v3---auto-clipboard-ui-overhaul.md)
-
 ---
 
 ## Kiến trúc & Module
