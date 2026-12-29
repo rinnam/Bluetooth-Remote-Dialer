@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Remote Dialer (B)</string>
+    <string name="notification_channel_name">Remote Dialer Connection</string>
+    <string name="notification_channel_desc">Duy trì kết nối Bluetooth với Máy A để gọi điện và đồng bộ lịch sử</string>
+</resources>

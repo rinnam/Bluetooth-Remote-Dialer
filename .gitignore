@@ -1,0 +1,37 @@
+# Gradle & Build outputs
+.gradle/
+**/.gradle/
+build/
+**/build/
+bin/
+**/bin/
+.kotlin/
+
+# Local configuration & secrets
+local.properties
+*.jks
+*.keystore
+keystore.properties
+
+# Android / NDK / Profiling
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.ap_
+*.aab
+*.dex
+*.hprof
+
+# IDE files
+.idea/
+*.iml
+.vscode/
+
+# Logs & OS files
+*.log
+hs_err_pid*
+replay_pid*
+.DS_Store
+Thumbs.db
+desktop.ini

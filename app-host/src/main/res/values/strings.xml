@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Remote Dialer Host (A)</string>
+    <string name="notification_channel_name">Bluetooth Host Service</string>
+    <string name="notification_channel_desc">Kênh thông báo cho dịch vụ Bluetooth nhận lệnh gọi từ Máy B</string>
+</resources>
