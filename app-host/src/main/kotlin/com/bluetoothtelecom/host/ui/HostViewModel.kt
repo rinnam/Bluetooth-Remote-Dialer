@@ -11,10 +11,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bluetoothtelecom.host.HostApplication
 import com.bluetoothtelecom.host.data.HostRuntimeState
+import com.bluetoothtelecom.host.service.ClipboardAccessibilityService
 import com.bluetoothtelecom.host.service.HostBluetoothService
 import com.bluetoothtelecom.host.telecom.DualSimCheckResult
 import com.bluetoothtelecom.host.telecom.HostPermissionHelper
 import com.bluetoothtelecom.host.telecom.HostPermissionStatus
+import com.bluetoothtelecom.protocol.SimInfo
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +27,10 @@ data class HostUiState(
     val runtime: HostRuntimeState = HostRuntimeState(),
     val permissions: HostPermissionStatus,
     val isBluetoothEnabled: Boolean = true,
-    val dualSimCheck: DualSimCheckResult = DualSimCheckResult(false, true)
+    val dualSimCheck: DualSimCheckResult = DualSimCheckResult(false, true),
+    val activeSims: List<SimInfo> = emptyList(),
+    val isAutoClipboardEnabled: Boolean = true,
+    val isAccessibilityEnabled: Boolean = false
 )
 
 class HostViewModel(application: Application) : AndroidViewModel(application) {
@@ -35,18 +40,29 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
     private val _permissions = MutableStateFlow(HostPermissionHelper.getStatus(app))
     private val _bluetoothEnabled = MutableStateFlow(checkBluetoothEnabled())
     private val _dualSimCheck = MutableStateFlow(app.callController.checkDualSimStatus())
+    private val _activeSims = MutableStateFlow(app.simManager.getActiveSims())
+    private val _accessibilityEnabled = MutableStateFlow(
+        app.autoClipboardManager.isAccessibilityEnabled(ClipboardAccessibilityService::class.java)
+    )
 
     val uiState: StateFlow<HostUiState> = combine(
         app.stateStore.state,
         _permissions,
         _bluetoothEnabled,
-        _dualSimCheck
-    ) { runtime, permissions, btEnabled, dualSim ->
+        _dualSimCheck,
+        _activeSims,
+        app.autoClipboardManager.isAutoSyncEnabled,
+        _accessibilityEnabled
+    ) { values ->
+        @Suppress("UNCHECKED_CAST")
         HostUiState(
-            runtime = runtime,
-            permissions = permissions,
-            isBluetoothEnabled = btEnabled,
-            dualSimCheck = dualSim
+            runtime = values[0] as HostRuntimeState,
+            permissions = values[1] as HostPermissionStatus,
+            isBluetoothEnabled = values[2] as Boolean,
+            dualSimCheck = values[3] as DualSimCheckResult,
+            activeSims = values[4] as List<SimInfo>,
+            isAutoClipboardEnabled = values[5] as Boolean,
+            isAccessibilityEnabled = values[6] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -55,7 +71,10 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
             runtime = app.stateStore.state.value,
             permissions = _permissions.value,
             isBluetoothEnabled = _bluetoothEnabled.value,
-            dualSimCheck = _dualSimCheck.value
+            dualSimCheck = _dualSimCheck.value,
+            activeSims = _activeSims.value,
+            isAutoClipboardEnabled = app.autoClipboardManager.isAutoSyncEnabled.value,
+            isAccessibilityEnabled = _accessibilityEnabled.value
         )
     )
 
@@ -63,6 +82,9 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
         _permissions.value = HostPermissionHelper.getStatus(app)
         _bluetoothEnabled.value = checkBluetoothEnabled()
         _dualSimCheck.value = app.callController.checkDualSimStatus()
+        _activeSims.value = app.simManager.getActiveSims()
+        _accessibilityEnabled.value =
+            app.autoClipboardManager.isAccessibilityEnabled(ClipboardAccessibilityService::class.java)
     }
 
     fun toggleService() {
@@ -77,8 +99,12 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
         app.stateStore.setUiForeground(foreground)
     }
 
+    fun setAutoClipboardEnabled(enabled: Boolean) {
+        app.autoClipboardManager.setAutoSyncEnabled(enabled)
+    }
+
     fun sendCurrentClipboard(): Boolean {
-        val text = app.clipboardSyncManager.readClipboard() ?: return false
+        val text = app.autoClipboardManager.readClipboard() ?: return false
         HostBluetoothService.sendClipboard(app, text)
         return true
     }
@@ -93,6 +119,10 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
         return Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
             data = Uri.parse("package:${app.packageName}")
         }
+    }
+
+    fun buildAccessibilitySettingsIntent(): Intent {
+        return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
     }
 
     fun buildPhoneAccountSettingsIntent(): Intent {

@@ -22,10 +22,11 @@ class ClipboardReadActivity : Activity() {
         if (hasFocus && !handled) {
             handled = true
             val app = application as HostApplication
-            val text = app.clipboardSyncManager.readClipboard()
+            val text = app.autoClipboardManager.readClipboard()
+            val targetName = app.stateStore.state.value.connectedDeviceName ?: "thiết bị điều khiển"
             if (!text.isNullOrBlank()) {
                 HostBluetoothService.sendClipboard(this, text)
-                Toast.makeText(this, "Đã gửi Clipboard sang Máy B", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Đã gửi clipboard sang $targetName", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "Clipboard đang trống", Toast.LENGTH_SHORT).show()
             }

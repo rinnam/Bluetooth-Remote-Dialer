@@ -74,7 +74,7 @@ class HostStateStore {
             it.copy(
                 isServiceRunning = true,
                 connectionStatus = HostConnectionStatus.CONNECTED,
-                connectedDeviceName = deviceName?.takeIf { name -> name.isNotBlank() } ?: "Thiết bị Máy B",
+                connectedDeviceName = deviceName?.takeIf { name -> name.isNotBlank() } ?: "Thiết bị điều khiển",
                 connectedDeviceAddress = deviceAddress
             )
         }

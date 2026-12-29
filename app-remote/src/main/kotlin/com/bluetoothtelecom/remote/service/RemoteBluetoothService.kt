@@ -60,7 +60,7 @@ class RemoteBluetoothService : Service() {
             return START_NOT_STICKY
         }
 
-        promoteToForeground("Đang kết nối tới Máy A...")
+        promoteToForeground("Đang kết nối tới thiết bị SIM...")
         observeConnectionState()
         return START_STICKY
     }
@@ -80,9 +80,9 @@ class RemoteBluetoothService : Service() {
             app.bluetoothManager.state.collectLatest { state ->
                 val text = when (state.connectionStatus) {
                     RemoteConnectionStatus.CONNECTED ->
-                        "Đã kết nối với ${state.connectedDeviceName ?: "Máy A"}"
+                        "Đã kết nối với ${state.connectedDeviceName ?: "thiết bị SIM"}"
                     RemoteConnectionStatus.RECONNECTING ->
-                        "Đang kết nối lại với ${state.connectedDeviceName ?: "Máy A"}..."
+                        "Đang kết nối lại với ${state.connectedDeviceName ?: "thiết bị SIM"}..."
                     RemoteConnectionStatus.DISCONNECTED ->
                         "Đã ngắt kết nối Bluetooth"
                 }

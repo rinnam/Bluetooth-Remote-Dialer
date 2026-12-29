@@ -21,7 +21,7 @@ class ZaloLauncher(private val context: Context) {
         if (!isAppInForeground && !HostPermissionHelper.hasSystemAlertWindow(context)) {
             return CallActionResult.Failure(
                 ProtocolErrorCode.NO_PERMISSION,
-                "Máy A cần quyền Hiển thị trên ứng dụng khác (SYSTEM_ALERT_WINDOW) để mở Zalo khi chạy ngầm"
+                "Thiết bị SIM cần quyền Hiển thị trên ứng dụng khác để mở Zalo khi chạy nền"
             )
         }
 

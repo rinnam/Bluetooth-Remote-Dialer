@@ -39,7 +39,7 @@ class CallController(
         if (!HostPermissionHelper.hasCallPhone(context)) {
             return CallActionResult.Failure(
                 ProtocolErrorCode.NO_PERMISSION,
-                "Máy A chưa được cấp quyền CALL_PHONE"
+                "Thiết bị SIM chưa được cấp quyền CALL_PHONE"
             )
         }
 
@@ -99,7 +99,7 @@ class CallController(
         if (!HostPermissionHelper.hasAnswerPhoneCalls(context)) {
             return CallActionResult.Failure(
                 ProtocolErrorCode.NO_PERMISSION,
-                "Máy A chưa được cấp quyền ANSWER_PHONE_CALLS"
+                "Thiết bị SIM chưa được cấp quyền ANSWER_PHONE_CALLS"
             )
         }
 

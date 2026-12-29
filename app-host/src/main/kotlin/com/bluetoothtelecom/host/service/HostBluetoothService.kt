@@ -144,12 +144,13 @@ class HostBluetoothService : Service() {
 
             ACTION_SEND_CLIPBOARD -> {
                 val text = intent.getStringExtra(EXTRA_CLIPBOARD_TEXT)
-                promoteToForeground("Đang duy trì kết nối Máy B...")
+                promoteToForeground("Đang duy trì kết nối Bluetooth...")
                 app.stateStore.setServiceRunning(true)
                 callStateMonitor.start()
                 startAcceptLoopIfNeeded()
                 if (!text.isNullOrBlank()) {
                     serviceScope.launch {
+                        val targetName = app.stateStore.state.value.connectedDeviceName ?: "thiết bị điều khiển"
                         val sent = sendMessage(
                             ClipboardSyncEvent(
                                 text = text,
@@ -158,9 +159,9 @@ class HostBluetoothService : Service() {
                             )
                         )
                         if (sent) {
-                            app.stateStore.addLog("CLIPBOARD", "Đã gửi Clipboard sang Máy B (${text.take(24)})")
+                            app.stateStore.addLog("CLIPBOARD", "Đã gửi clipboard sang $targetName (${text.take(24)})")
                         } else {
-                            app.stateStore.addLog("CLIPBOARD Lỗi", "Chưa kết nối Máy B", isError = true)
+                            app.stateStore.addLog("CLIPBOARD Lỗi", "Chưa có thiết bị kết nối", isError = true)
                         }
                     }
                 }
@@ -168,7 +169,7 @@ class HostBluetoothService : Service() {
             }
         }
 
-        promoteToForeground("Đang chờ kết nối từ Máy B...")
+        promoteToForeground("Đang chờ kết nối Bluetooth...")
         app.stateStore.setServiceRunning(true)
         callStateMonitor.start()
         startAcceptLoopIfNeeded()
@@ -218,7 +219,7 @@ class HostBluetoothService : Service() {
                 var serverSocket: BluetoothServerSocket? = null
                 try {
                     app.stateStore.setListening()
-                    updateNotification("Đang chờ kết nối từ Máy B...")
+                    updateNotification("Đang chờ kết nối Bluetooth...")
                     @SuppressLint("MissingPermission")
                     serverSocket = adapter.listenUsingRfcommWithServiceRecord(
                         BluetoothConstants.SPP_SERVICE_NAME,
@@ -254,7 +255,7 @@ class HostBluetoothService : Service() {
     @SuppressLint("MissingPermission")
     private suspend fun handleClientSession(socket: BluetoothSocket) {
         activeClientSocket = socket
-        val remoteName = runCatching { socket.remoteDevice?.name }.getOrNull() ?: "Máy B"
+        val remoteName = runCatching { socket.remoteDevice?.name }.getOrNull() ?: "Thiết bị điều khiển"
         val remoteAddress = runCatching { socket.remoteDevice?.address }.getOrNull()
 
         app.stateStore.setConnected(remoteName, remoteAddress)
@@ -292,7 +293,7 @@ class HostBluetoothService : Service() {
             activeClientSocket = null
             app.stateStore.setListening()
             app.stateStore.addLog("Kết nối", "Mất kết nối với $remoteName, quay lại lắng nghe")
-            updateNotification("Đang chờ kết nối từ Máy B...")
+            updateNotification("Đang chờ kết nối Bluetooth...")
         }
     }
 
@@ -378,14 +379,18 @@ class HostBluetoothService : Service() {
             }
 
             is GetSimListCommand -> {
-                app.stateStore.addLog("GET_SIM_LIST", "Gửi danh sách SIM sang Máy B")
+                app.stateStore.addLog("GET_SIM_LIST", "Gửi danh sách SIM")
                 pushSimList()
             }
 
             is ClipboardSyncEvent -> {
                 if (message.source == ClipboardSource.REMOTE_B && message.text.isNotBlank()) {
-                    app.clipboardSyncManager.writeClipboard(message.text)
-                    app.stateStore.addLog("CLIPBOARD", "Nhận từ Máy B: ${message.text.take(24)}")
+                    val remoteName = app.stateStore.state.value.connectedDeviceName
+                    app.autoClipboardManager.onIncomingClipboard(message.text, remoteName)
+                    app.stateStore.addLog(
+                        "CLIPBOARD",
+                        "Nhận từ ${remoteName ?: "thiết bị điều khiển"}: ${message.text.take(24)}"
+                    )
                 }
             }
 
@@ -396,7 +401,7 @@ class HostBluetoothService : Service() {
     private suspend fun pushSimList() {
         val sims = app.simManager.getActiveSims()
         sendMessage(SimListEvent(sims = sims))
-        app.stateStore.addLog("SIM_LIST", "Đã gửi ${sims.size} SIM sang Máy B")
+        app.stateStore.addLog("SIM_LIST", "Đã gửi ${sims.size} SIM")
     }
 
     private fun schedulePostCallLogSync() {

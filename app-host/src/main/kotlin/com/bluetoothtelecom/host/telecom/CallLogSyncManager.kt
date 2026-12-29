@@ -30,7 +30,7 @@ class CallLogSyncManager(
         if (!HostPermissionHelper.hasReadCallLog(context)) {
             return@withContext CallLogSyncResult.Failure(
                 ProtocolErrorCode.NO_PERMISSION,
-                "Máy A chưa được cấp quyền READ_CALL_LOG"
+                "Thiết bị SIM chưa được cấp quyền READ_CALL_LOG"
             )
         }
 

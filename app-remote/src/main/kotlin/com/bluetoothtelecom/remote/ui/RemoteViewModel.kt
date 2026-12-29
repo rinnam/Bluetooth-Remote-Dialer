@@ -1,20 +1,21 @@
 package com.bluetoothtelecom.remote.ui
 
 import android.app.Application
-import android.content.ClipboardManager
-import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.bluetoothtelecom.protocol.AudioRoute
 import com.bluetoothtelecom.protocol.CallLogItem
+import com.bluetoothtelecom.protocol.CallLogType
 import com.bluetoothtelecom.protocol.CallOrigin
 import com.bluetoothtelecom.protocol.PhoneNumberNormalizer
 import com.bluetoothtelecom.remote.RemoteApplication
 import com.bluetoothtelecom.remote.data.SavedHostDevice
+import com.bluetoothtelecom.remote.service.ClipboardAccessibilityService
 import com.bluetoothtelecom.remote.service.RemoteRuntimeState
 import com.bluetoothtelecom.remote.telecom.RemotePermissionHelper
 import com.bluetoothtelecom.remote.telecom.RemotePermissionStatus
@@ -30,9 +31,10 @@ import kotlinx.coroutines.launch
 
 enum class CallHistoryFilter(val label: String) {
     ALL("Tất cả"),
-    REMOTE_B("Từ Máy B"),
-    HOST_A("Từ Máy A"),
-    INCOMING("Gọi đến/Nhỡ")
+    REMOTE_B("Máy này gọi"),
+    HOST_A("Máy SIM gọi"),
+    MISSED("Gọi nhỡ"),
+    INCOMING("Cuộc gọi đến")
 }
 
 enum class RemoteTab(val label: String) {
@@ -52,7 +54,9 @@ data class RemoteUiState(
     val contactNames: Map<String, String> = emptyMap(),
     val permissions: RemotePermissionStatus,
     val isBluetoothEnabled: Boolean = true,
-    val bondedDevices: List<SavedHostDevice> = emptyList()
+    val bondedDevices: List<SavedHostDevice> = emptyList(),
+    val isAutoClipboardEnabled: Boolean = true,
+    val isAccessibilityEnabled: Boolean = false
 )
 
 object DialInputEditor {
@@ -99,6 +103,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     private val _permissions = MutableStateFlow(RemotePermissionHelper.getStatus(app))
     private val _bluetoothEnabled = MutableStateFlow(app.bluetoothManager.isBluetoothEnabled())
     private val _bondedDevices = MutableStateFlow(app.bluetoothManager.getBondedBluetoothDevices())
+    private val _accessibilityEnabled = MutableStateFlow(
+        app.autoClipboardManager.isAccessibilityEnabled(ClipboardAccessibilityService::class.java)
+    )
     private val _localUiMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
     val uiMessages: SharedFlow<String> = merge(
@@ -120,7 +127,10 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             CallHistoryFilter.ALL -> items
             CallHistoryFilter.REMOTE_B -> items.filter { it.origin == CallOrigin.REMOTE_B }
             CallHistoryFilter.HOST_A -> items.filter { it.origin == CallOrigin.HOST_A }
-            CallHistoryFilter.INCOMING -> items.filter { it.origin == CallOrigin.INCOMING }
+            CallHistoryFilter.MISSED -> items.filter { it.callType == CallLogType.MISSED }
+            CallHistoryFilter.INCOMING -> items.filter {
+                it.origin == CallOrigin.INCOMING && it.callType != CallLogType.MISSED
+            }
         }
     }
 
@@ -136,7 +146,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         _contactNames,
         _permissions,
         _bluetoothEnabled,
-        _bondedDevices
+        _bondedDevices,
+        app.autoClipboardManager.isAutoSyncEnabled,
+        _accessibilityEnabled
     ) { values ->
         @Suppress("UNCHECKED_CAST")
         RemoteUiState(
@@ -151,7 +163,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
             contactNames = values[8] as Map<String, String>,
             permissions = values[9] as RemotePermissionStatus,
             isBluetoothEnabled = values[10] as Boolean,
-            bondedDevices = values[11] as List<SavedHostDevice>
+            bondedDevices = values[11] as List<SavedHostDevice>,
+            isAutoClipboardEnabled = values[12] as Boolean,
+            isAccessibilityEnabled = values[13] as Boolean
         )
     }.stateIn(
         scope = viewModelScope,
@@ -159,7 +173,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         initialValue = RemoteUiState(
             permissions = _permissions.value,
             isBluetoothEnabled = _bluetoothEnabled.value,
-            bondedDevices = _bondedDevices.value
+            bondedDevices = _bondedDevices.value,
+            isAutoClipboardEnabled = app.autoClipboardManager.isAutoSyncEnabled.value,
+            isAccessibilityEnabled = _accessibilityEnabled.value
         )
     )
 
@@ -177,6 +193,8 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         _permissions.value = RemotePermissionHelper.getStatus(app)
         _bluetoothEnabled.value = app.bluetoothManager.isBluetoothEnabled()
         _bondedDevices.value = app.bluetoothManager.getBondedBluetoothDevices()
+        _accessibilityEnabled.value =
+            app.autoClipboardManager.isAccessibilityEnabled(ClipboardAccessibilityService::class.java)
         viewModelScope.launch {
             refreshContactNames(app.callLogCache.items.value)
         }
@@ -212,6 +230,14 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     fun selectSim(subscriptionId: Int?) {
         app.preferences.saveSelectedSim(subscriptionId)
+    }
+
+    fun setAutoClipboardEnabled(enabled: Boolean) {
+        app.autoClipboardManager.setAutoSyncEnabled(enabled)
+    }
+
+    fun buildAccessibilitySettingsIntent(): Intent {
+        return Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
     }
 
     fun placeCallFromDialpad() {
@@ -260,19 +286,12 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun sendClipboardFromApp() {
-        val manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val text = manager?.primaryClip
-            ?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)
-            ?.coerceToText(app)
-            ?.toString()
-            ?.takeIf { it.isNotBlank() }
-
-        if (text == null) {
-            _localUiMessages.tryEmit("Clipboard trên Máy B đang trống")
+        val text = app.autoClipboardManager.readClipboard()
+        if (text.isNullOrBlank()) {
+            _localUiMessages.tryEmit("Clipboard hiện đang trống")
             return
         }
-        app.bluetoothManager.sendClipboard(text)
+        app.bluetoothManager.sendClipboard(text, isAutoSync = false)
     }
 
     fun selectHostDevice(device: SavedHostDevice) {
