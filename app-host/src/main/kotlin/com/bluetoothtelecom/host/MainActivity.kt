@@ -3,6 +3,7 @@ package com.bluetoothtelecom.host
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -28,7 +29,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentPasteGo
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material.icons.filled.Stop
@@ -104,6 +107,20 @@ class MainActivity : ComponentActivity() {
                             genericActivityLauncher.launch(viewModel.buildBatteryOptimizationIntent())
                         }
                     },
+                    onRequestOverlayPermission = {
+                        runCatching {
+                            genericActivityLauncher.launch(viewModel.buildOverlayPermissionIntent())
+                        }
+                    },
+                    onSendClipboard = {
+                        val sent = viewModel.sendCurrentClipboard()
+                        val msg = if (sent) {
+                            "Đã gửi Clipboard sang Máy B"
+                        } else {
+                            "Clipboard trên Máy A đang trống"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    },
                     onEnableBluetooth = {
                         runCatching {
                             genericActivityLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
@@ -119,6 +136,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        viewModel.setUiForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        viewModel.setUiForeground(false)
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.refreshStatus()
@@ -132,6 +159,8 @@ private fun HostDashboardScreen(
     onToggleService: () -> Unit,
     onRequestAllPermissions: () -> Unit,
     onRequestBatteryOptimization: () -> Unit,
+    onRequestOverlayPermission: () -> Unit,
+    onSendClipboard: () -> Unit,
     onEnableBluetooth: () -> Unit,
     onOpenSimSettings: () -> Unit
 ) {
@@ -156,7 +185,8 @@ private fun HostDashboardScreen(
                 ServiceStatusCard(
                     uiState = uiState,
                     onToggleService = onToggleService,
-                    onEnableBluetooth = onEnableBluetooth
+                    onEnableBluetooth = onEnableBluetooth,
+                    onSendClipboard = onSendClipboard
                 )
             }
 
@@ -170,7 +200,8 @@ private fun HostDashboardScreen(
                 PermissionsChecklistCard(
                     uiState = uiState,
                     onRequestAllPermissions = onRequestAllPermissions,
-                    onRequestBatteryOptimization = onRequestBatteryOptimization
+                    onRequestBatteryOptimization = onRequestBatteryOptimization,
+                    onRequestOverlayPermission = onRequestOverlayPermission
                 )
             }
 
@@ -215,7 +246,8 @@ private fun HostDashboardScreen(
 private fun ServiceStatusCard(
     uiState: HostUiState,
     onToggleService: () -> Unit,
-    onEnableBluetooth: () -> Unit
+    onEnableBluetooth: () -> Unit,
+    onSendClipboard: () -> Unit
 ) {
     val runtime = uiState.runtime
     val (statusColor, statusLabel) = when (runtime.connectionStatus) {
@@ -293,6 +325,19 @@ private fun ServiceStatusCard(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(if (runtime.isServiceRunning) "Tắt Host Service" else "Bật Host Service")
             }
+
+            OutlinedButton(
+                onClick = onSendClipboard,
+                modifier = Modifier.fillMaxWidth(),
+                enabled = runtime.connectionStatus == HostConnectionStatus.CONNECTED
+            ) {
+                Icon(
+                    imageVector = Icons.Default.ContentPasteGo,
+                    contentDescription = null
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Gửi Clipboard sang Máy B")
+            }
         }
     }
 }
@@ -337,7 +382,8 @@ private fun DualSimWarningCard(onOpenSimSettings: () -> Unit) {
 private fun PermissionsChecklistCard(
     uiState: HostUiState,
     onRequestAllPermissions: () -> Unit,
-    onRequestBatteryOptimization: () -> Unit
+    onRequestBatteryOptimization: () -> Unit,
+    onRequestOverlayPermission: () -> Unit
 ) {
     val perms = uiState.permissions
     Card(modifier = Modifier.fillMaxWidth()) {
@@ -367,9 +413,42 @@ private fun PermissionsChecklistCard(
             PermissionRow("Theo dõi trạng thái (READ_PHONE_STATE)", perms.readPhoneState)
             PermissionRow("Đọc lịch sử cuộc gọi (READ_CALL_LOG)", perms.readCallLog)
             PermissionRow("Ngắt cuộc gọi (ANSWER_PHONE_CALLS)", perms.answerPhoneCalls)
+            PermissionRow("Điều khiển âm thanh (MODIFY_AUDIO_SETTINGS)", perms.modifyAudioSettings)
             PermissionRow("Thông báo nền (POST_NOTIFICATIONS)", perms.postNotifications)
 
             HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (perms.systemAlertWindow) {
+                            Icons.Default.CheckCircle
+                        } else {
+                            Icons.Default.Layers
+                        },
+                        contentDescription = null,
+                        tint = if (perms.systemAlertWindow) Color(0xFF2E7D32) else Color(0xFFF57C00),
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Hiển thị trên ứng dụng khác (Mở Zalo nền)",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                }
+                if (!perms.systemAlertWindow) {
+                    TextButton(onClick = onRequestOverlayPermission) {
+                        Text("Mở Cài đặt")
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),

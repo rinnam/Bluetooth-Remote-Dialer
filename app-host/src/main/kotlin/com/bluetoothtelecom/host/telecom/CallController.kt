@@ -26,11 +26,16 @@ data class DualSimCheckResult(
 
 class CallController(
     private val context: Context,
-    private val remoteCallTracker: RemoteCallTracker
+    private val remoteCallTracker: RemoteCallTracker,
+    private val simManager: SimManager
 ) {
 
     @SuppressLint("MissingPermission")
-    suspend fun placeCall(rawPhoneNumber: String, commandTimestamp: Long): CallActionResult {
+    suspend fun placeCall(
+        rawPhoneNumber: String,
+        commandTimestamp: Long,
+        subscriptionId: Int? = null
+    ): CallActionResult {
         if (!HostPermissionHelper.hasCallPhone(context)) {
             return CallActionResult.Failure(
                 ProtocolErrorCode.NO_PERMISSION,
@@ -51,10 +56,16 @@ class CallController(
 
         val uri = Uri.fromParts("tel", sanitized, null)
         val telecomManager = context.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+        val phoneAccountHandle = subscriptionId?.let { simManager.findPhoneAccountHandle(it) }
+        val extras = Bundle().apply {
+            if (phoneAccountHandle != null) {
+                putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, phoneAccountHandle)
+            }
+        }
 
         val placedViaTelecom = runCatching {
             if (telecomManager != null) {
-                telecomManager.placeCall(uri, Bundle())
+                telecomManager.placeCall(uri, extras)
                 true
             } else {
                 false
@@ -68,6 +79,9 @@ class CallController(
         return runCatching {
             val intent = Intent(Intent.ACTION_CALL, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (phoneAccountHandle != null) {
+                    putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, phoneAccountHandle)
+                }
             }
             context.startActivity(intent)
             CallActionResult.Success(sanitized)

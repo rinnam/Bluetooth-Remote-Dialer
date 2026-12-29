@@ -73,8 +73,24 @@ class HostViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setUiForeground(foreground: Boolean) {
+        app.stateStore.setUiForeground(foreground)
+    }
+
+    fun sendCurrentClipboard(): Boolean {
+        val text = app.clipboardSyncManager.readClipboard() ?: return false
+        HostBluetoothService.sendClipboard(app, text)
+        return true
+    }
+
     fun buildBatteryOptimizationIntent(): Intent {
         return Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+            data = Uri.parse("package:${app.packageName}")
+        }
+    }
+
+    fun buildOverlayPermissionIntent(): Intent {
+        return Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION).apply {
             data = Uri.parse("package:${app.packageName}")
         }
     }

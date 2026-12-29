@@ -30,6 +30,21 @@ object PhoneNumberNormalizer {
     }
 
     /**
+     * Normalizes a phone number specifically for Zalo (`https://zalo.me/<phone>`),
+     * keeping only digits and `+`.
+     */
+    fun sanitizeForZalo(raw: String): String {
+        val withoutScheme = raw.trim().let { trimmed ->
+            if (trimmed.startsWith("tel:", ignoreCase = true)) {
+                trimmed.substring(4)
+            } else {
+                trimmed
+            }
+        }
+        return withoutScheme.replace(Regex("[^0-9+]"), "")
+    }
+
+    /**
      * Normalizes a phone number for comparison (e.g. matching remote-initiated calls against
      * system CallLog entries). Converts leading `+84` or `0084` to `0`.
      */

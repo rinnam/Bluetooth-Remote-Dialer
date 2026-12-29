@@ -11,6 +11,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,19 +32,29 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
 import androidx.compose.material.icons.automirrored.filled.CallMade
 import androidx.compose.material.icons.automirrored.filled.CallMissed
 import androidx.compose.material.icons.automirrored.filled.CallReceived
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.BluetoothAudio
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentPasteGo
 import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.KeyboardHide
 import androidx.compose.material.icons.filled.PhoneDisabled
+import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SimCard
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
@@ -51,7 +62,10 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -76,19 +90,31 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.InterceptPlatformTextInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.bluetoothtelecom.protocol.AudioRoute
+import com.bluetoothtelecom.protocol.AudioStateEvent
 import com.bluetoothtelecom.protocol.CallLogItem
 import com.bluetoothtelecom.protocol.CallLogType
 import com.bluetoothtelecom.protocol.CallOrigin
 import com.bluetoothtelecom.protocol.CallStateType
+import com.bluetoothtelecom.protocol.SimInfo
 import com.bluetoothtelecom.remote.data.SavedHostDevice
 import com.bluetoothtelecom.remote.service.RemoteConnectionStatus
 import com.bluetoothtelecom.remote.telecom.RemotePermissionHelper
@@ -96,6 +122,7 @@ import com.bluetoothtelecom.remote.ui.CallHistoryFilter
 import com.bluetoothtelecom.remote.ui.RemoteTab
 import com.bluetoothtelecom.remote.ui.RemoteUiState
 import com.bluetoothtelecom.remote.ui.RemoteViewModel
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -143,15 +170,22 @@ class MainActivity : ComponentActivity() {
                         viewModel.refreshEnvironment()
                         showSettingsDialog = true
                     },
+                    onSendClipboard = viewModel::sendClipboardFromApp,
                     onSelectTab = viewModel::selectTab,
+                    onDialInputValueChange = viewModel::onDialInputValueChange,
                     onAppendDialChar = viewModel::appendDialChar,
                     onBackspace = viewModel::backspaceDialChar,
                     onClearDial = viewModel::clearDialInput,
+                    onToggleSystemKeyboard = viewModel::toggleSystemKeyboard,
+                    onSelectSim = viewModel::selectSim,
                     onDial = viewModel::placeCallFromDialpad,
+                    onOpenZaloFromDialpad = viewModel::openZaloFromDialpad,
+                    onSetAudioRoute = viewModel::setAudioRoute,
                     onEndCall = viewModel::endActiveCall,
                     onSelectFilter = viewModel::selectFilter,
                     onSyncCallLog = viewModel::syncCallLog,
-                    onRedial = viewModel::placeCall
+                    onCallHistoryItem = { number, subId -> viewModel.placeCall(number, subId) },
+                    onOpenZaloNumber = viewModel::openZalo
                 )
 
                 if (showSettingsDialog) {
@@ -201,15 +235,22 @@ private fun RemoteDialerAppScreen(
     uiState: RemoteUiState,
     snackbarHostState: SnackbarHostState,
     onOpenSettings: () -> Unit,
+    onSendClipboard: () -> Unit,
     onSelectTab: (RemoteTab) -> Unit,
+    onDialInputValueChange: (TextFieldValue) -> Unit,
     onAppendDialChar: (String) -> Unit,
     onBackspace: () -> Unit,
     onClearDial: () -> Unit,
+    onToggleSystemKeyboard: () -> Unit,
+    onSelectSim: (Int?) -> Unit,
     onDial: () -> Unit,
+    onOpenZaloFromDialpad: () -> Unit,
+    onSetAudioRoute: (AudioRoute) -> Unit,
     onEndCall: () -> Unit,
     onSelectFilter: (CallHistoryFilter) -> Unit,
     onSyncCallLog: () -> Unit,
-    onRedial: (String) -> Unit
+    onCallHistoryItem: (String, Int?) -> Unit,
+    onOpenZaloNumber: (String) -> Unit
 ) {
     val activeCall = uiState.runtime.activeCallState
     val isCallActive = activeCall == CallStateType.DIALING ||
@@ -227,6 +268,12 @@ private fun RemoteDialerAppScreen(
                     )
                 },
                 actions = {
+                    IconButton(onClick = onSendClipboard) {
+                        Icon(
+                            imageVector = Icons.Default.ContentPasteGo,
+                            contentDescription = "Gửi Clipboard sang Máy A"
+                        )
+                    }
                     IconButton(onClick = onOpenSettings) {
                         Icon(
                             imageVector = Icons.Default.Settings,
@@ -264,6 +311,8 @@ private fun RemoteDialerAppScreen(
                     phoneNumber = uiState.runtime.activePhoneNumber ?: "",
                     contactName = uiState.runtime.activePhoneNumber?.let { uiState.contactNames[it] },
                     startedAtMillis = uiState.runtime.callStartedAtMillis,
+                    audioState = uiState.runtime.audioState,
+                    onSetAudioRoute = onSetAudioRoute,
                     onEndCall = onEndCall
                 )
             }
@@ -272,10 +321,17 @@ private fun RemoteDialerAppScreen(
                 RemoteTab.DIALPAD -> {
                     DialpadTabContent(
                         dialInput = uiState.dialInput,
+                        isSystemKeyboardEnabled = uiState.isSystemKeyboardEnabled,
+                        sims = uiState.runtime.sims,
+                        selectedSimId = uiState.selectedSimId,
+                        onValueChange = onDialInputValueChange,
                         onAppendChar = onAppendDialChar,
                         onBackspace = onBackspace,
                         onClear = onClearDial,
-                        onDial = onDial
+                        onToggleSystemKeyboard = onToggleSystemKeyboard,
+                        onSelectSim = onSelectSim,
+                        onDial = onDial,
+                        onOpenZalo = onOpenZaloFromDialpad
                     )
                 }
 
@@ -283,11 +339,14 @@ private fun RemoteDialerAppScreen(
                     CallHistoryTabContent(
                         items = uiState.callHistory,
                         contactNames = uiState.contactNames,
+                        sims = uiState.runtime.sims,
+                        selectedSimId = uiState.selectedSimId,
                         selectedFilter = uiState.selectedFilter,
                         isSyncing = uiState.runtime.isSyncingCallLog,
                         onSelectFilter = onSelectFilter,
                         onSync = onSyncCallLog,
-                        onItemClick = onRedial
+                        onCallWithSim = onCallHistoryItem,
+                        onOpenZalo = onOpenZaloNumber
                     )
                 }
             }
@@ -332,9 +391,13 @@ private fun ActiveCallBannerCard(
     phoneNumber: String,
     contactName: String?,
     startedAtMillis: Long?,
+    audioState: AudioStateEvent?,
+    onSetAudioRoute: (AudioRoute) -> Unit,
     onEndCall: () -> Unit
 ) {
     var elapsedSec by remember(startedAtMillis, state) { mutableLongStateOf(0L) }
+    var showAudioMenu by remember { mutableStateOf(false) }
+
     LaunchedEffect(startedAtMillis, state) {
         if (startedAtMillis == null) return@LaunchedEffect
         while (true) {
@@ -348,6 +411,16 @@ private fun ActiveCallBannerCard(
         CallStateType.OFFHOOK -> "Đang đàm thoại trên Máy A"
         CallStateType.RINGING -> "Có cuộc gọi đến trên Máy A"
         else -> ""
+    }
+
+    val currentRoute = audioState?.currentRoute ?: AudioRoute.EARPIECE
+    val availableRoutes = audioState?.availableRoutes?.takeIf { it.isNotEmpty() }
+        ?: listOf(AudioRoute.EARPIECE, AudioRoute.SPEAKER)
+
+    val audioIcon = when (currentRoute) {
+        AudioRoute.SPEAKER -> Icons.AutoMirrored.Filled.VolumeUp
+        AudioRoute.BLUETOOTH -> Icons.Default.BluetoothAudio
+        AudioRoute.EARPIECE -> Icons.Default.PhoneInTalk
     }
 
     Card(
@@ -383,11 +456,63 @@ private fun ActiveCallBannerCard(
                     )
                 }
                 Text(
-                    text = formatDuration(elapsedSec),
+                    text = "${formatDuration(elapsedSec)} • ${audioRouteLabel(currentRoute)}",
                     style = MaterialTheme.typography.bodyMedium,
                     color = Color.White
                 )
             }
+
+            Box {
+                FloatingActionButton(
+                    onClick = {
+                        if (AudioRoute.BLUETOOTH in availableRoutes || availableRoutes.size > 2) {
+                            showAudioMenu = true
+                        } else {
+                            val next = if (currentRoute == AudioRoute.SPEAKER) {
+                                AudioRoute.EARPIECE
+                            } else {
+                                AudioRoute.SPEAKER
+                            }
+                            onSetAudioRoute(next)
+                        }
+                    },
+                    modifier = Modifier.size(48.dp),
+                    containerColor = if (currentRoute != AudioRoute.EARPIECE) {
+                        Color(0xFF0288D1)
+                    } else {
+                        Color.White.copy(alpha = 0.2f)
+                    },
+                    contentColor = Color.White,
+                    shape = CircleShape
+                ) {
+                    Icon(
+                        imageVector = audioIcon,
+                        contentDescription = "Chuyển nguồn âm thanh"
+                    )
+                }
+
+                DropdownMenu(
+                    expanded = showAudioMenu,
+                    onDismissRequest = { showAudioMenu = false }
+                ) {
+                    availableRoutes.forEach { route ->
+                        DropdownMenuItem(
+                            text = { Text(audioRouteLabel(route)) },
+                            leadingIcon = {
+                                if (route == currentRoute) {
+                                    Icon(Icons.Default.Check, contentDescription = null)
+                                }
+                            },
+                            onClick = {
+                                showAudioMenu = false
+                                onSetAudioRoute(route)
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
 
             FloatingActionButton(
                 onClick = onEndCall,
@@ -404,14 +529,21 @@ private fun ActiveCallBannerCard(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalComposeUiApi::class)
 @Composable
 private fun DialpadTabContent(
-    dialInput: String,
+    dialInput: TextFieldValue,
+    isSystemKeyboardEnabled: Boolean,
+    sims: List<SimInfo>,
+    selectedSimId: Int?,
+    onValueChange: (TextFieldValue) -> Unit,
     onAppendChar: (String) -> Unit,
     onBackspace: () -> Unit,
     onClear: () -> Unit,
-    onDial: () -> Unit
+    onToggleSystemKeyboard: () -> Unit,
+    onSelectSim: (Int?) -> Unit,
+    onDial: () -> Unit,
+    onOpenZalo: () -> Unit
 ) {
     val rows = remember {
         listOf(
@@ -422,68 +554,144 @@ private fun DialpadTabContent(
         )
     }
 
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    LaunchedEffect(isSystemKeyboardEnabled) {
+        if (isSystemKeyboardEnabled) {
+            focusRequester.requestFocus()
+            keyboardController?.show()
+        } else {
+            keyboardController?.hide()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.SpaceBetween,
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Spacer(modifier = Modifier.height(8.dp))
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 8.dp),
+                .padding(vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = dialInput.ifEmpty { "Nhập số điện thoại" },
-                modifier = Modifier.weight(1f),
-                textAlign = TextAlign.Center,
-                fontSize = if (dialInput.isEmpty()) 20.sp else 32.sp,
-                fontWeight = if (dialInput.isEmpty()) FontWeight.Normal else FontWeight.SemiBold,
-                color = if (dialInput.isEmpty()) {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            IconButton(onClick = onToggleSystemKeyboard) {
+                Icon(
+                    imageVector = if (isSystemKeyboardEnabled) {
+                        Icons.Default.KeyboardHide
+                    } else {
+                        Icons.Default.Keyboard
+                    },
+                    contentDescription = "Bật/Tắt bàn phím hệ thống",
+                    tint = if (isSystemKeyboardEnabled) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
 
-            if (dialInput.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .combinedClickable(
-                            onClick = onBackspace,
-                            onLongClick = onClear
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .border(
+                        width = 1.dp,
+                        color = if (isSystemKeyboardEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.Transparent
+                        },
+                        shape = RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                val inputContent: @Composable () -> Unit = {
+                    BasicTextField(
+                        value = dialInput,
+                        onValueChange = onValueChange,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        textStyle = TextStyle(
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            textAlign = TextAlign.Center
                         ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Backspace,
-                        contentDescription = "Xóa số"
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(focusRequester),
+                        decorationBox = { innerTextField ->
+                            Box(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (dialInput.text.isEmpty()) {
+                                    Text(
+                                        text = "Nhập hoặc dán số",
+                                        fontSize = 18.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                innerTextField()
+                            }
+                        }
                     )
                 }
+
+                if (isSystemKeyboardEnabled) {
+                    inputContent()
+                } else {
+                    InterceptPlatformTextInput(
+                        interceptor = { _, _ -> awaitCancellation() }
+                    ) {
+                        inputContent()
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .combinedClickable(
+                        enabled = dialInput.text.isNotEmpty(),
+                        onClick = onBackspace,
+                        onLongClick = onClear
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.Backspace,
+                    contentDescription = "Xóa số",
+                    tint = if (dialInput.text.isNotEmpty()) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    }
+                )
             }
         }
 
         Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             for (row in rows) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     for ((digit, sub) in row) {
                         Surface(
                             modifier = Modifier
-                                .size(76.dp)
+                                .size(72.dp)
                                 .clip(CircleShape)
                                 .combinedClickable(
                                     onClick = { onAppendChar(digit) },
@@ -503,7 +711,7 @@ private fun DialpadTabContent(
                             ) {
                                 Text(
                                     text = digit,
-                                    fontSize = 26.sp,
+                                    fontSize = 25.sp,
                                     fontWeight = FontWeight.Medium
                                 )
                                 if (sub.isNotEmpty()) {
@@ -520,20 +728,70 @@ private fun DialpadTabContent(
             }
         }
 
-        FloatingActionButton(
-            onClick = onDial,
-            modifier = Modifier
-                .padding(vertical = 12.dp)
-                .size(68.dp),
-            shape = CircleShape,
-            containerColor = Color(0xFF2E7D32),
-            contentColor = Color.White
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Call,
-                contentDescription = "Gọi qua Máy A",
-                modifier = Modifier.size(30.dp)
-            )
+            if (sims.size >= 2) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilterChip(
+                        selected = selectedSimId == null,
+                        onClick = { onSelectSim(null) },
+                        label = { Text("Mặc định") }
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    sims.forEach { sim ->
+                        FilterChip(
+                            selected = selectedSimId == sim.subscriptionId,
+                            onClick = { onSelectSim(sim.subscriptionId) },
+                            label = { Text("SIM ${sim.slotIndex + 1}: ${sim.displayName}") }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                FilledTonalButton(
+                    onClick = onOpenZalo,
+                    enabled = dialInput.text.isNotBlank(),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = Color(0xFF0068FF),
+                        contentColor = Color.White
+                    ),
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp)
+                ) {
+                    Text(
+                        text = "Zalo",
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                FloatingActionButton(
+                    onClick = onDial,
+                    modifier = Modifier.size(66.dp),
+                    shape = CircleShape,
+                    containerColor = Color(0xFF2E7D32),
+                    contentColor = Color.White
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Call,
+                        contentDescription = "Gọi qua Máy A",
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -542,11 +800,14 @@ private fun DialpadTabContent(
 private fun CallHistoryTabContent(
     items: List<CallLogItem>,
     contactNames: Map<String, String>,
+    sims: List<SimInfo>,
+    selectedSimId: Int?,
     selectedFilter: CallHistoryFilter,
     isSyncing: Boolean,
     onSelectFilter: (CallHistoryFilter) -> Unit,
     onSync: () -> Unit,
-    onItemClick: (String) -> Unit
+    onCallWithSim: (String, Int?) -> Unit,
+    onOpenZalo: (String) -> Unit
 ) {
     val dateFormatter = remember { SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()) }
 
@@ -612,8 +873,11 @@ private fun CallHistoryTabContent(
                     CallHistoryRowCard(
                         item = item,
                         contactName = contactNames[item.phoneNumber],
+                        sims = sims,
+                        selectedSimId = selectedSimId,
                         dateFormatter = dateFormatter,
-                        onClick = { onItemClick(item.phoneNumber) }
+                        onCallWithSim = { subId -> onCallWithSim(item.phoneNumber, subId) },
+                        onOpenZalo = { onOpenZalo(item.phoneNumber) }
                     )
                 }
             }
@@ -625,9 +889,14 @@ private fun CallHistoryTabContent(
 private fun CallHistoryRowCard(
     item: CallLogItem,
     contactName: String?,
+    sims: List<SimInfo>,
+    selectedSimId: Int?,
     dateFormatter: SimpleDateFormat,
-    onClick: () -> Unit
+    onCallWithSim: (Int?) -> Unit,
+    onOpenZalo: () -> Unit
 ) {
+    var showSimPicker by remember { mutableStateOf(false) }
+
     val (callIcon, iconTint) = when (item.callType) {
         CallLogType.OUTGOING -> Icons.AutoMirrored.Filled.CallMade to Color(0xFF1565C0)
         CallLogType.INCOMING -> Icons.AutoMirrored.Filled.CallReceived to Color(0xFF2E7D32)
@@ -644,7 +913,7 @@ private fun CallHistoryRowCard(
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable { onCallWithSim(selectedSimId) }
     ) {
         Row(
             modifier = Modifier
@@ -658,7 +927,7 @@ private fun CallHistoryRowCard(
                 tint = iconTint,
                 modifier = Modifier.size(24.dp)
             )
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = contactName ?: item.phoneNumber,
@@ -674,21 +943,69 @@ private fun CallHistoryRowCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = "${dateFormatter.format(Date(item.timestamp))} • ${formatDuration(item.durationSeconds)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "${dateFormatter.format(Date(item.timestamp))} • ${formatDuration(item.durationSeconds)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Badge(
+                        containerColor = badgeContainer,
+                        contentColor = badgeText
+                    ) {
+                        Text(
+                            text = badgeLabel,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Badge(
-                containerColor = badgeContainer,
-                contentColor = badgeText
+
+            if (sims.size >= 2) {
+                Box {
+                    IconButton(onClick = { showSimPicker = true }) {
+                        Icon(
+                            imageVector = Icons.Default.SimCard,
+                            contentDescription = "Chọn SIM gọi",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showSimPicker,
+                        onDismissRequest = { showSimPicker = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Gọi bằng SIM mặc định") },
+                            onClick = {
+                                showSimPicker = false
+                                onCallWithSim(null)
+                            }
+                        )
+                        sims.forEach { sim ->
+                            DropdownMenuItem(
+                                text = { Text("Gọi bằng SIM ${sim.slotIndex + 1} (${sim.displayName})") },
+                                onClick = {
+                                    showSimPicker = false
+                                    onCallWithSim(sim.subscriptionId)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            TextButton(
+                onClick = onOpenZalo,
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Text(
-                    text = badgeLabel,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                    style = MaterialTheme.typography.labelSmall
+                    text = "Zalo",
+                    color = Color(0xFF0068FF),
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
@@ -839,6 +1156,14 @@ private fun RemoteSettingsDialog(
             }
         }
     )
+}
+
+private fun audioRouteLabel(route: AudioRoute): String {
+    return when (route) {
+        AudioRoute.EARPIECE -> "Loa trong"
+        AudioRoute.SPEAKER -> "Loa ngoài"
+        AudioRoute.BLUETOOTH -> "Bluetooth"
+    }
 }
 
 private fun formatDuration(totalSeconds: Long): String {

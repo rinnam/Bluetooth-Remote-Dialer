@@ -26,6 +26,7 @@ data class HostRuntimeState(
     val connectedDeviceAddress: String? = null,
     val lastCallStateLabel: String = "IDLE",
     val activePhoneNumber: String? = null,
+    val isUiForeground: Boolean = false,
     val recentLogs: List<HostCommandLogEntry> = emptyList()
 )
 
@@ -86,6 +87,10 @@ class HostStateStore {
                 activePhoneNumber = phoneNumber
             )
         }
+    }
+
+    fun setUiForeground(foreground: Boolean) {
+        _state.update { it.copy(isUiForeground = foreground) }
     }
 
     fun addLog(title: String, detail: String, isError: Boolean = false) {

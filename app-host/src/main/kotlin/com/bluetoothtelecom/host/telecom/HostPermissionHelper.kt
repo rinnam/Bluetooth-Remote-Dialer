@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 
 data class HostPermissionStatus(
@@ -15,7 +16,9 @@ data class HostPermissionStatus(
     val readCallLog: Boolean,
     val answerPhoneCalls: Boolean,
     val postNotifications: Boolean,
-    val ignoringBatteryOptimizations: Boolean
+    val ignoringBatteryOptimizations: Boolean,
+    val systemAlertWindow: Boolean,
+    val modifyAudioSettings: Boolean
 ) {
     val allCoreGranted: Boolean
         get() = bluetoothConnect &&
@@ -72,6 +75,14 @@ object HostPermissionHelper {
         return powerManager.isIgnoringBatteryOptimizations(context.packageName)
     }
 
+    fun hasSystemAlertWindow(context: Context): Boolean {
+        return Settings.canDrawOverlays(context)
+    }
+
+    fun hasModifyAudioSettings(context: Context): Boolean {
+        return hasPermission(context, Manifest.permission.MODIFY_AUDIO_SETTINGS)
+    }
+
     fun getStatus(context: Context): HostPermissionStatus {
         return HostPermissionStatus(
             bluetoothConnect = hasBluetoothConnect(context),
@@ -81,7 +92,9 @@ object HostPermissionHelper {
             readCallLog = hasReadCallLog(context),
             answerPhoneCalls = hasAnswerPhoneCalls(context),
             postNotifications = hasPostNotifications(context),
-            ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(context)
+            ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(context),
+            systemAlertWindow = hasSystemAlertWindow(context),
+            modifyAudioSettings = hasModifyAudioSettings(context)
         )
     }
 

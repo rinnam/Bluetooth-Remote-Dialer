@@ -4,19 +4,32 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothSocket
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import com.bluetoothtelecom.protocol.AudioRoute
+import com.bluetoothtelecom.protocol.AudioStateEvent
 import com.bluetoothtelecom.protocol.BluetoothConstants
 import com.bluetoothtelecom.protocol.CallLogDataEvent
 import com.bluetoothtelecom.protocol.CallStateEvent
 import com.bluetoothtelecom.protocol.CallStateType
+import com.bluetoothtelecom.protocol.ClipboardSource
+import com.bluetoothtelecom.protocol.ClipboardSyncEvent
 import com.bluetoothtelecom.protocol.DialCommand
 import com.bluetoothtelecom.protocol.EndCallCommand
 import com.bluetoothtelecom.protocol.ErrorEvent
+import com.bluetoothtelecom.protocol.GetSimListCommand
+import com.bluetoothtelecom.protocol.OpenZaloCommand
 import com.bluetoothtelecom.protocol.PhoneNumberNormalizer
 import com.bluetoothtelecom.protocol.PingCommand
 import com.bluetoothtelecom.protocol.PongResponse
 import com.bluetoothtelecom.protocol.ProtocolCodec
 import com.bluetoothtelecom.protocol.ProtocolMessage
+import com.bluetoothtelecom.protocol.SetAudioRouteCommand
+import com.bluetoothtelecom.protocol.SimInfo
+import com.bluetoothtelecom.protocol.SimListEvent
 import com.bluetoothtelecom.protocol.SyncCallLogCommand
 import com.bluetoothtelecom.remote.data.CallLogCacheRepository
 import com.bluetoothtelecom.remote.data.RemotePreferences
@@ -60,7 +73,9 @@ data class RemoteRuntimeState(
     val activePhoneNumber: String? = null,
     val callStartedAtMillis: Long? = null,
     val isSyncingCallLog: Boolean = false,
-    val lastSyncTimestamp: Long? = null
+    val lastSyncTimestamp: Long? = null,
+    val sims: List<SimInfo> = emptyList(),
+    val audioState: AudioStateEvent? = null
 )
 
 class RemoteBluetoothManager(
@@ -71,6 +86,7 @@ class RemoteBluetoothManager(
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val writeMutex = Mutex()
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val reconnectBackoffMs = longArrayOf(3_000L, 5_000L, 10_000L)
 
     private val _state = MutableStateFlow(RemoteRuntimeState())
@@ -141,7 +157,8 @@ class RemoteBluetoothManager(
                 activeCallState = CallStateType.IDLE,
                 activePhoneNumber = null,
                 callStartedAtMillis = null,
-                isSyncingCallLog = false
+                isSyncingCallLog = false,
+                audioState = null
             )
         }
         RemoteBluetoothService.stop(context)
@@ -149,11 +166,14 @@ class RemoteBluetoothManager(
 
     fun requestDialAsync(rawPhoneNumber: String) {
         scope.launch {
-            dial(rawPhoneNumber)
+            dial(rawPhoneNumber, preferences.selectedSimSubscriptionId.value)
         }
     }
 
-    suspend fun dial(rawPhoneNumber: String): Result<String> {
+    suspend fun dial(
+        rawPhoneNumber: String,
+        subscriptionId: Int? = preferences.selectedSimSubscriptionId.value
+    ): Result<String> {
         val sanitized = PhoneNumberNormalizer.sanitizeForDial(rawPhoneNumber)
         if (sanitized.isBlank()) {
             val msg = "Số điện thoại không hợp lệ"
@@ -161,39 +181,17 @@ class RemoteBluetoothManager(
             return Result.failure(IllegalArgumentException(msg))
         }
 
-        val savedHost = preferences.savedHost.value
-        if (savedHost == null) {
-            val msg = "Chưa chọn thiết bị Máy A. Vui lòng vào Cài đặt để chọn."
-            _uiMessages.tryEmit(msg)
-            return Result.failure(IllegalStateException(msg))
+        if (!ensureConnectedOrReconnect(timeoutMs = 3_000L)) {
+            return Result.failure(IOException("Không thể kết nối tới Máy A"))
         }
 
-        if (!RemotePermissionHelper.hasBluetoothConnect(context)) {
-            val msg = "Thiếu quyền BLUETOOTH_CONNECT"
-            _uiMessages.tryEmit(msg)
-            return Result.failure(SecurityException(msg))
-        }
-
-        if (_state.value.connectionStatus != RemoteConnectionStatus.CONNECTED) {
-            autoReconnectEnabled = true
-            RemoteBluetoothService.start(context)
-            if (connectionLoopJob?.isActive != true) {
-                ensureConnectionLoopRunning()
-            } else {
-                wakeReconnectSignal?.complete(Unit)
-            }
-
-            val connected = withTimeoutOrNull(3_000L) {
-                _state.first { it.connectionStatus == RemoteConnectionStatus.CONNECTED }
-            }
-            if (connected == null) {
-                val msg = "Không thể kết nối tới Máy A (${savedHost.name}) trong 3 giây"
-                _uiMessages.tryEmit(msg)
-                return Result.failure(IOException(msg))
-            }
-        }
-
-        val sent = sendMessage(DialCommand(phoneNumber = sanitized, timestamp = System.currentTimeMillis()))
+        val sent = sendMessage(
+            DialCommand(
+                phoneNumber = sanitized,
+                subscriptionId = subscriptionId,
+                timestamp = System.currentTimeMillis()
+            )
+        )
         if (!sent) {
             val msg = "Gửi lệnh gọi sang Máy A thất bại"
             _uiMessages.tryEmit(msg)
@@ -210,6 +208,34 @@ class RemoteBluetoothManager(
         return Result.success(sanitized)
     }
 
+    suspend fun openZalo(rawPhoneNumber: String): Result<String> {
+        val cleanPhone = PhoneNumberNormalizer.sanitizeForZalo(rawPhoneNumber)
+        if (cleanPhone.isBlank()) {
+            val msg = "Số điện thoại mở Zalo không hợp lệ"
+            _uiMessages.tryEmit(msg)
+            return Result.failure(IllegalArgumentException(msg))
+        }
+
+        if (!ensureConnectedOrReconnect(timeoutMs = 3_000L)) {
+            return Result.failure(IOException("Không thể kết nối tới Máy A"))
+        }
+
+        val sent = sendMessage(
+            OpenZaloCommand(
+                phoneNumber = cleanPhone,
+                timestamp = System.currentTimeMillis()
+            )
+        )
+        if (!sent) {
+            val msg = "Gửi lệnh mở Zalo sang Máy A thất bại"
+            _uiMessages.tryEmit(msg)
+            return Result.failure(IOException(msg))
+        }
+
+        _uiMessages.tryEmit("Đã gửi lệnh mở Zalo ($cleanPhone) trên Máy A")
+        return Result.success(cleanPhone)
+    }
+
     fun endCall() {
         scope.launch {
             if (_state.value.connectionStatus != RemoteConnectionStatus.CONNECTED) {
@@ -219,6 +245,48 @@ class RemoteBluetoothManager(
             val sent = sendMessage(EndCallCommand(timestamp = System.currentTimeMillis()))
             if (!sent) {
                 _uiMessages.tryEmit("Không gửi được lệnh kết thúc cuộc gọi")
+            }
+        }
+    }
+
+    fun setAudioRoute(route: AudioRoute) {
+        scope.launch {
+            if (_state.value.connectionStatus != RemoteConnectionStatus.CONNECTED) {
+                _uiMessages.tryEmit("Chưa kết nối tới Máy A")
+                return@launch
+            }
+            val sent = sendMessage(SetAudioRouteCommand(route = route, timestamp = System.currentTimeMillis()))
+            if (!sent) {
+                _uiMessages.tryEmit("Không gửi được lệnh chuyển âm thanh")
+            }
+        }
+    }
+
+    fun requestSimList() {
+        scope.launch {
+            if (_state.value.connectionStatus == RemoteConnectionStatus.CONNECTED) {
+                sendMessage(GetSimListCommand(timestamp = System.currentTimeMillis()))
+            }
+        }
+    }
+
+    fun sendClipboard(text: String) {
+        scope.launch {
+            if (_state.value.connectionStatus != RemoteConnectionStatus.CONNECTED) {
+                _uiMessages.tryEmit("Chưa kết nối tới Máy A để gửi Clipboard")
+                return@launch
+            }
+            val sent = sendMessage(
+                ClipboardSyncEvent(
+                    text = text,
+                    source = ClipboardSource.REMOTE_B,
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+            if (sent) {
+                _uiMessages.tryEmit("Đã gửi Clipboard sang Máy A")
+            } else {
+                _uiMessages.tryEmit("Gửi Clipboard sang Máy A thất bại")
             }
         }
     }
@@ -241,6 +309,40 @@ class RemoteBluetoothManager(
                 _uiMessages.tryEmit("Gửi yêu cầu đồng bộ lịch sử thất bại")
             }
         }
+    }
+
+    private suspend fun ensureConnectedOrReconnect(timeoutMs: Long): Boolean {
+        val savedHost = preferences.savedHost.value
+        if (savedHost == null) {
+            _uiMessages.tryEmit("Chưa chọn thiết bị Máy A. Vui lòng vào Cài đặt để chọn.")
+            return false
+        }
+
+        if (!RemotePermissionHelper.hasBluetoothConnect(context)) {
+            _uiMessages.tryEmit("Thiếu quyền BLUETOOTH_CONNECT")
+            return false
+        }
+
+        if (_state.value.connectionStatus == RemoteConnectionStatus.CONNECTED) {
+            return true
+        }
+
+        autoReconnectEnabled = true
+        RemoteBluetoothService.start(context)
+        if (connectionLoopJob?.isActive != true) {
+            ensureConnectionLoopRunning()
+        } else {
+            wakeReconnectSignal?.complete(Unit)
+        }
+
+        val connected = withTimeoutOrNull(timeoutMs) {
+            _state.first { it.connectionStatus == RemoteConnectionStatus.CONNECTED }
+        }
+        if (connected == null) {
+            _uiMessages.tryEmit("Không thể kết nối tới Máy A (${savedHost.name}) trong 3 giây")
+            return false
+        }
+        return true
     }
 
     @SuppressLint("MissingPermission")
@@ -325,7 +427,8 @@ class RemoteBluetoothManager(
                         activeCallState = CallStateType.IDLE,
                         activePhoneNumber = null,
                         callStartedAtMillis = null,
-                        isSyncingCallLog = false
+                        isSyncingCallLog = false,
+                        audioState = null
                     )
                 }
 
@@ -382,6 +485,7 @@ class RemoteBluetoothManager(
                     sinceTimestamp = 0L
                 )
             )
+            sendMessage(GetSimListCommand(timestamp = System.currentTimeMillis()))
 
             while (scope.isActive) {
                 val line = reader.readLine() ?: break
@@ -447,7 +551,6 @@ class RemoteBluetoothManager(
                         message.state == CallStateType.RINGING
 
                     val nextStartTime = when {
-                        message.state == CallStateType.OFFHOOK -> current.callStartedAtMillis ?: System.currentTimeMillis()
                         isOngoing -> current.callStartedAtMillis ?: System.currentTimeMillis()
                         else -> null
                     }
@@ -459,7 +562,8 @@ class RemoteBluetoothManager(
                         } else {
                             null
                         },
-                        callStartedAtMillis = nextStartTime
+                        callStartedAtMillis = nextStartTime,
+                        audioState = if (isOngoing) current.audioState else null
                     )
                 }
             }
@@ -474,12 +578,42 @@ class RemoteBluetoothManager(
                 }
             }
 
+            is SimListEvent -> {
+                _state.update { it.copy(sims = message.sims) }
+                // Clear saved SIM selection if it no longer exists on Host A.
+                val savedSim = preferences.selectedSimSubscriptionId.value
+                if (savedSim != null && message.sims.none { it.subscriptionId == savedSim }) {
+                    preferences.saveSelectedSim(null)
+                }
+            }
+
+            is AudioStateEvent -> {
+                _state.update { it.copy(audioState = message) }
+            }
+
+            is ClipboardSyncEvent -> {
+                if (message.source == ClipboardSource.HOST_A && message.text.isNotBlank()) {
+                    writeClipboardToLocalDevice(message.text)
+                }
+            }
+
             is ErrorEvent -> {
                 _state.update { it.copy(isSyncingCallLog = false) }
                 _uiMessages.tryEmit("Lỗi từ Máy A (${message.code}): ${message.message}")
             }
 
             else -> Unit
+        }
+    }
+
+    private fun writeClipboardToLocalDevice(text: String) {
+        mainHandler.post {
+            runCatching {
+                val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    ?: return@runCatching
+                manager.setPrimaryClip(ClipData.newPlainText("HostClipboard", text))
+                _uiMessages.tryEmit("Đã sao chép nội dung từ Máy A")
+            }
         }
     }
 

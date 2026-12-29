@@ -1,10 +1,15 @@
 package com.bluetoothtelecom.remote.ui
 
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.bluetoothtelecom.protocol.AudioRoute
 import com.bluetoothtelecom.protocol.CallLogItem
 import com.bluetoothtelecom.protocol.CallOrigin
 import com.bluetoothtelecom.protocol.PhoneNumberNormalizer
@@ -13,11 +18,13 @@ import com.bluetoothtelecom.remote.data.SavedHostDevice
 import com.bluetoothtelecom.remote.service.RemoteRuntimeState
 import com.bluetoothtelecom.remote.telecom.RemotePermissionHelper
 import com.bluetoothtelecom.remote.telecom.RemotePermissionStatus
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -36,7 +43,9 @@ enum class RemoteTab(val label: String) {
 data class RemoteUiState(
     val runtime: RemoteRuntimeState = RemoteRuntimeState(),
     val savedHost: SavedHostDevice? = null,
-    val dialInput: String = "",
+    val selectedSimId: Int? = null,
+    val dialInput: TextFieldValue = TextFieldValue(""),
+    val isSystemKeyboardEnabled: Boolean = false,
     val selectedTab: RemoteTab = RemoteTab.DIALPAD,
     val selectedFilter: CallHistoryFilter = CallHistoryFilter.ALL,
     val callHistory: List<CallLogItem> = emptyList(),
@@ -46,19 +55,62 @@ data class RemoteUiState(
     val bondedDevices: List<SavedHostDevice> = emptyList()
 )
 
+object DialInputEditor {
+
+    fun insertAtCursor(current: TextFieldValue, inserted: String): TextFieldValue {
+        val min = current.selection.min.coerceIn(0, current.text.length)
+        val max = current.selection.max.coerceIn(0, current.text.length)
+        val updated = current.text.substring(0, min) + inserted + current.text.substring(max)
+        val nextCursor = min + inserted.length
+        return TextFieldValue(
+            text = updated,
+            selection = TextRange(nextCursor)
+        )
+    }
+
+    fun backspaceAtCursor(current: TextFieldValue): TextFieldValue {
+        val min = current.selection.min.coerceIn(0, current.text.length)
+        val max = current.selection.max.coerceIn(0, current.text.length)
+        return when {
+            min != max -> {
+                val updated = current.text.removeRange(min, max)
+                TextFieldValue(text = updated, selection = TextRange(min))
+            }
+
+            min > 0 -> {
+                val updated = current.text.removeRange(min - 1, min)
+                TextFieldValue(text = updated, selection = TextRange(min - 1))
+            }
+
+            else -> current
+        }
+    }
+}
+
 class RemoteViewModel(application: Application) : AndroidViewModel(application) {
 
     private val app = application as RemoteApplication
 
-    private val _dialInput = MutableStateFlow("")
+    private val _dialInput = MutableStateFlow(TextFieldValue(""))
+    private val _isSystemKeyboardEnabled = MutableStateFlow(false)
     private val _selectedTab = MutableStateFlow(RemoteTab.DIALPAD)
     private val _selectedFilter = MutableStateFlow(CallHistoryFilter.ALL)
     private val _contactNames = MutableStateFlow<Map<String, String>>(emptyMap())
     private val _permissions = MutableStateFlow(RemotePermissionHelper.getStatus(app))
     private val _bluetoothEnabled = MutableStateFlow(app.bluetoothManager.isBluetoothEnabled())
     private val _bondedDevices = MutableStateFlow(app.bluetoothManager.getBondedBluetoothDevices())
+    private val _localUiMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
 
-    val uiMessages: SharedFlow<String> = app.bluetoothManager.uiMessages
+    val uiMessages: SharedFlow<String> = merge(
+        app.bluetoothManager.uiMessages,
+        _localUiMessages
+    ).let { flow ->
+        val shared = MutableSharedFlow<String>(extraBufferCapacity = 24)
+        viewModelScope.launch {
+            flow.collect { shared.emit(it) }
+        }
+        shared
+    }
 
     private val filteredHistoryFlow = combine(
         app.callLogCache.items,
@@ -75,7 +127,9 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
     val uiState: StateFlow<RemoteUiState> = combine(
         app.bluetoothManager.state,
         app.preferences.savedHost,
+        app.preferences.selectedSimSubscriptionId,
         _dialInput,
+        _isSystemKeyboardEnabled,
         _selectedTab,
         _selectedFilter,
         filteredHistoryFlow,
@@ -88,14 +142,16 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         RemoteUiState(
             runtime = values[0] as RemoteRuntimeState,
             savedHost = values[1] as SavedHostDevice?,
-            dialInput = values[2] as String,
-            selectedTab = values[3] as RemoteTab,
-            selectedFilter = values[4] as CallHistoryFilter,
-            callHistory = values[5] as List<CallLogItem>,
-            contactNames = values[6] as Map<String, String>,
-            permissions = values[7] as RemotePermissionStatus,
-            isBluetoothEnabled = values[8] as Boolean,
-            bondedDevices = values[9] as List<SavedHostDevice>
+            selectedSimId = values[2] as Int?,
+            dialInput = values[3] as TextFieldValue,
+            isSystemKeyboardEnabled = values[4] as Boolean,
+            selectedTab = values[5] as RemoteTab,
+            selectedFilter = values[6] as CallHistoryFilter,
+            callHistory = values[7] as List<CallLogItem>,
+            contactNames = values[8] as Map<String, String>,
+            permissions = values[9] as RemotePermissionStatus,
+            isBluetoothEnabled = values[10] as Boolean,
+            bondedDevices = values[11] as List<SavedHostDevice>
         )
     }.stateIn(
         scope = viewModelScope,
@@ -134,31 +190,65 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         _selectedFilter.value = filter
     }
 
+    fun onDialInputValueChange(newValue: TextFieldValue) {
+        _dialInput.value = newValue
+    }
+
     fun appendDialChar(ch: String) {
-        _dialInput.value += ch
+        _dialInput.value = DialInputEditor.insertAtCursor(_dialInput.value, ch)
     }
 
     fun backspaceDialChar() {
-        val current = _dialInput.value
-        if (current.isNotEmpty()) {
-            _dialInput.value = current.dropLast(1)
-        }
+        _dialInput.value = DialInputEditor.backspaceAtCursor(_dialInput.value)
     }
 
     fun clearDialInput() {
-        _dialInput.value = ""
+        _dialInput.value = TextFieldValue("")
+    }
+
+    fun toggleSystemKeyboard() {
+        _isSystemKeyboardEnabled.value = !_isSystemKeyboardEnabled.value
+    }
+
+    fun selectSim(subscriptionId: Int?) {
+        app.preferences.saveSelectedSim(subscriptionId)
     }
 
     fun placeCallFromDialpad() {
-        placeCall(_dialInput.value)
+        placeCall(_dialInput.value.text)
     }
 
-    fun placeCall(phoneNumber: String) {
+    fun placeCall(
+        phoneNumber: String,
+        subscriptionId: Int? = app.preferences.selectedSimSubscriptionId.value
+    ) {
         val sanitized = PhoneNumberNormalizer.sanitizeForDial(phoneNumber)
-        if (sanitized.isBlank()) return
-        viewModelScope.launch {
-            app.bluetoothManager.dial(sanitized)
+        if (sanitized.isBlank()) {
+            _localUiMessages.tryEmit("Vui lòng nhập số điện thoại hợp lệ")
+            return
         }
+        viewModelScope.launch {
+            app.bluetoothManager.dial(sanitized, subscriptionId)
+        }
+    }
+
+    fun openZaloFromDialpad() {
+        openZalo(_dialInput.value.text)
+    }
+
+    fun openZalo(phoneNumber: String) {
+        val clean = PhoneNumberNormalizer.sanitizeForZalo(phoneNumber)
+        if (clean.isBlank()) {
+            _localUiMessages.tryEmit("Số điện thoại mở Zalo không hợp lệ")
+            return
+        }
+        viewModelScope.launch {
+            app.bluetoothManager.openZalo(clean)
+        }
+    }
+
+    fun setAudioRoute(route: AudioRoute) {
+        app.bluetoothManager.setAudioRoute(route)
     }
 
     fun endActiveCall() {
@@ -167,6 +257,22 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
     fun syncCallLog() {
         app.bluetoothManager.syncCallLog()
+    }
+
+    fun sendClipboardFromApp() {
+        val manager = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = manager?.primaryClip
+            ?.takeIf { it.itemCount > 0 }
+            ?.getItemAt(0)
+            ?.coerceToText(app)
+            ?.toString()
+            ?.takeIf { it.isNotBlank() }
+
+        if (text == null) {
+            _localUiMessages.tryEmit("Clipboard trên Máy B đang trống")
+            return
+        }
+        app.bluetoothManager.sendClipboard(text)
     }
 
     fun selectHostDevice(device: SavedHostDevice) {
@@ -197,7 +303,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
         when (action) {
             Intent.ACTION_CALL -> {
                 if (!rawNumber.isNullOrBlank()) {
-                    _dialInput.value = rawNumber
+                    _dialInput.value = TextFieldValue(rawNumber, TextRange(rawNumber.length))
                     _selectedTab.value = RemoteTab.DIALPAD
                     placeCall(rawNumber)
                 }
@@ -205,7 +311,7 @@ class RemoteViewModel(application: Application) : AndroidViewModel(application) 
 
             Intent.ACTION_DIAL, Intent.ACTION_VIEW -> {
                 if (!rawNumber.isNullOrBlank()) {
-                    _dialInput.value = rawNumber
+                    _dialInput.value = TextFieldValue(rawNumber, TextRange(rawNumber.length))
                     _selectedTab.value = RemoteTab.DIALPAD
                 }
             }

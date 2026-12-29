@@ -37,6 +37,27 @@ enum class ProtocolErrorCode {
 }
 
 @Serializable
+enum class AudioRoute {
+    EARPIECE,
+    SPEAKER,
+    BLUETOOTH
+}
+
+@Serializable
+enum class ClipboardSource {
+    HOST_A,
+    REMOTE_B
+}
+
+@Serializable
+data class SimInfo(
+    val subscriptionId: Int,
+    val slotIndex: Int,
+    val displayName: String,
+    val carrierName: String
+)
+
+@Serializable
 data class CallLogItem(
     val id: String,
     val phoneNumber: String,
@@ -57,6 +78,7 @@ sealed interface ProtocolMessage
 @SerialName("DIAL")
 data class DialCommand(
     val phoneNumber: String,
+    val subscriptionId: Int? = null,
     val timestamp: Long = System.currentTimeMillis()
 ) : ProtocolMessage
 
@@ -76,6 +98,26 @@ data class SyncCallLogCommand(
 @Serializable
 @SerialName("PING")
 data class PingCommand(
+    val timestamp: Long = System.currentTimeMillis()
+) : ProtocolMessage
+
+@Serializable
+@SerialName("OPEN_ZALO")
+data class OpenZaloCommand(
+    val phoneNumber: String,
+    val timestamp: Long = System.currentTimeMillis()
+) : ProtocolMessage
+
+@Serializable
+@SerialName("SET_AUDIO_ROUTE")
+data class SetAudioRouteCommand(
+    val route: AudioRoute,
+    val timestamp: Long = System.currentTimeMillis()
+) : ProtocolMessage
+
+@Serializable
+@SerialName("GET_SIM_LIST")
+data class GetSimListCommand(
     val timestamp: Long = System.currentTimeMillis()
 ) : ProtocolMessage
 
@@ -102,10 +144,33 @@ data class CallLogDataEvent(
 ) : ProtocolMessage
 
 @Serializable
+@SerialName("SIM_LIST")
+data class SimListEvent(
+    val sims: List<SimInfo>
+) : ProtocolMessage
+
+@Serializable
+@SerialName("AUDIO_STATE")
+data class AudioStateEvent(
+    val currentRoute: AudioRoute,
+    val availableRoutes: List<AudioRoute>
+) : ProtocolMessage
+
+@Serializable
 @SerialName("ERROR")
 data class ErrorEvent(
     val code: ProtocolErrorCode,
     val message: String
+) : ProtocolMessage
+
+// --- Bidirectional (App A <-> App B) ---
+
+@Serializable
+@SerialName("CLIPBOARD_SYNC")
+data class ClipboardSyncEvent(
+    val text: String,
+    val source: ClipboardSource,
+    val timestamp: Long = System.currentTimeMillis()
 ) : ProtocolMessage
 
 /**

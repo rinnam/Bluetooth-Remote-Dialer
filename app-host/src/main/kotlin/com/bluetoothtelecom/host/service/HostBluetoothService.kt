@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import com.bluetoothtelecom.host.ClipboardReadActivity
 import com.bluetoothtelecom.host.HostApplication
 import com.bluetoothtelecom.host.MainActivity
 import com.bluetoothtelecom.host.R
@@ -28,14 +29,19 @@ import com.bluetoothtelecom.protocol.BluetoothConstants
 import com.bluetoothtelecom.protocol.CallLogDataEvent
 import com.bluetoothtelecom.protocol.CallStateEvent
 import com.bluetoothtelecom.protocol.CallStateType
+import com.bluetoothtelecom.protocol.ClipboardSource
+import com.bluetoothtelecom.protocol.ClipboardSyncEvent
 import com.bluetoothtelecom.protocol.DialCommand
 import com.bluetoothtelecom.protocol.EndCallCommand
 import com.bluetoothtelecom.protocol.ErrorEvent
+import com.bluetoothtelecom.protocol.GetSimListCommand
+import com.bluetoothtelecom.protocol.OpenZaloCommand
 import com.bluetoothtelecom.protocol.PingCommand
 import com.bluetoothtelecom.protocol.PongResponse
 import com.bluetoothtelecom.protocol.ProtocolCodec
-import com.bluetoothtelecom.protocol.ProtocolErrorCode
 import com.bluetoothtelecom.protocol.ProtocolMessage
+import com.bluetoothtelecom.protocol.SetAudioRouteCommand
+import com.bluetoothtelecom.protocol.SimListEvent
 import com.bluetoothtelecom.protocol.SyncCallLogCommand
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -58,6 +64,8 @@ class HostBluetoothService : Service() {
     companion object {
         const val ACTION_START = "com.bluetoothtelecom.host.action.START"
         const val ACTION_STOP = "com.bluetoothtelecom.host.action.STOP"
+        const val ACTION_SEND_CLIPBOARD = "com.bluetoothtelecom.host.action.SEND_CLIPBOARD"
+        const val EXTRA_CLIPBOARD_TEXT = "extra_clipboard_text"
 
         private const val CHANNEL_ID = "host_bluetooth_channel"
         private const val NOTIFICATION_ID = 1001
@@ -74,6 +82,14 @@ class HostBluetoothService : Service() {
                 action = ACTION_STOP
             }
             context.startService(intent)
+        }
+
+        fun sendClipboard(context: Context, text: String) {
+            val intent = Intent(context, HostBluetoothService::class.java).apply {
+                action = ACTION_SEND_CLIPBOARD
+                putExtra(EXTRA_CLIPBOARD_TEXT, text)
+            }
+            context.startForegroundService(intent)
         }
     }
 
@@ -108,6 +124,9 @@ class HostBluetoothService : Service() {
                         errorMessage = null
                     )
                 )
+                if (state == CallStateType.OFFHOOK) {
+                    sendMessage(app.audioRouteController.getCurrentAudioState())
+                }
                 if (transitionedToIdle) {
                     schedulePostCallLogSync()
                 }
@@ -116,10 +135,37 @@ class HostBluetoothService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            app.stateStore.addLog("Service", "Đã dừng Host Service")
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                app.stateStore.addLog("Service", "Đã dừng Host Service")
+                stopSelf()
+                return START_NOT_STICKY
+            }
+
+            ACTION_SEND_CLIPBOARD -> {
+                val text = intent.getStringExtra(EXTRA_CLIPBOARD_TEXT)
+                promoteToForeground("Đang duy trì kết nối Máy B...")
+                app.stateStore.setServiceRunning(true)
+                callStateMonitor.start()
+                startAcceptLoopIfNeeded()
+                if (!text.isNullOrBlank()) {
+                    serviceScope.launch {
+                        val sent = sendMessage(
+                            ClipboardSyncEvent(
+                                text = text,
+                                source = ClipboardSource.HOST_A,
+                                timestamp = System.currentTimeMillis()
+                            )
+                        )
+                        if (sent) {
+                            app.stateStore.addLog("CLIPBOARD", "Đã gửi Clipboard sang Máy B (${text.take(24)})")
+                        } else {
+                            app.stateStore.addLog("CLIPBOARD Lỗi", "Chưa kết nối Máy B", isError = true)
+                        }
+                    }
+                }
+                return START_STICKY
+            }
         }
 
         promoteToForeground("Đang chờ kết nối từ Máy B...")
@@ -181,7 +227,6 @@ class HostBluetoothService : Service() {
                     activeServerSocket = serverSocket
 
                     val clientSocket = serverSocket.accept()
-                    // Close server socket while handling the connected session so reconnects open cleanly.
                     runCatching { serverSocket.close() }
                     activeServerSocket = null
 
@@ -223,6 +268,9 @@ class HostBluetoothService : Service() {
                 activeWriter = writer
             }
 
+            // Automatically push active SIM list upon successful connection.
+            pushSimList()
+
             while (serviceScope.isActive) {
                 val line = reader.readLine() ?: break
                 if (line.isBlank()) continue
@@ -255,8 +303,15 @@ class HostBluetoothService : Service() {
             }
 
             is DialCommand -> {
-                app.stateStore.addLog("DIAL", "Nhận lệnh gọi: ${message.phoneNumber}")
-                when (val result = app.callController.placeCall(message.phoneNumber, message.timestamp)) {
+                val simSuffix = message.subscriptionId?.let { " (SIM subId=$it)" } ?: ""
+                app.stateStore.addLog("DIAL", "Nhận lệnh gọi: ${message.phoneNumber}$simSuffix")
+                when (
+                    val result = app.callController.placeCall(
+                        rawPhoneNumber = message.phoneNumber,
+                        commandTimestamp = message.timestamp,
+                        subscriptionId = message.subscriptionId
+                    )
+                ) {
                     is CallActionResult.Success -> {
                         val number = result.sanitizedNumber ?: message.phoneNumber
                         callStateMonitor.setActiveNumberHint(number)
@@ -300,8 +355,48 @@ class HostBluetoothService : Service() {
                 pushCallLog(limit = message.limit, sinceTimestamp = message.sinceTimestamp)
             }
 
+            is OpenZaloCommand -> {
+                app.stateStore.addLog("OPEN_ZALO", "Mở Zalo cho số: ${message.phoneNumber}")
+                when (
+                    val result = app.zaloLauncher.openProfile(
+                        rawPhoneNumber = message.phoneNumber,
+                        isAppInForeground = app.stateStore.state.value.isUiForeground
+                    )
+                ) {
+                    is CallActionResult.Success -> Unit
+                    is CallActionResult.Failure -> {
+                        app.stateStore.addLog("ZALO Lỗi", result.message, isError = true)
+                        sendMessage(ErrorEvent(code = result.errorCode, message = result.message))
+                    }
+                }
+            }
+
+            is SetAudioRouteCommand -> {
+                app.stateStore.addLog("AUDIO_ROUTE", "Chuyển âm thanh sang: ${message.route}")
+                val audioState = app.audioRouteController.setAudioRoute(message.route)
+                sendMessage(audioState)
+            }
+
+            is GetSimListCommand -> {
+                app.stateStore.addLog("GET_SIM_LIST", "Gửi danh sách SIM sang Máy B")
+                pushSimList()
+            }
+
+            is ClipboardSyncEvent -> {
+                if (message.source == ClipboardSource.REMOTE_B && message.text.isNotBlank()) {
+                    app.clipboardSyncManager.writeClipboard(message.text)
+                    app.stateStore.addLog("CLIPBOARD", "Nhận từ Máy B: ${message.text.take(24)}")
+                }
+            }
+
             else -> Unit
         }
+    }
+
+    private suspend fun pushSimList() {
+        val sims = app.simManager.getActiveSims()
+        sendMessage(SimListEvent(sims = sims))
+        app.stateStore.addLog("SIM_LIST", "Đã gửi ${sims.size} SIM sang Máy B")
     }
 
     private fun schedulePostCallLogSync() {
@@ -329,20 +424,22 @@ class HostBluetoothService : Service() {
         }
     }
 
-    private suspend fun sendMessage(message: ProtocolMessage) {
+    private suspend fun sendMessage(message: ProtocolMessage): Boolean {
         val line = ProtocolCodec.encodeLine(message)
-        writeMutex.withLock {
-            val writer = activeWriter ?: return
+        return writeMutex.withLock {
+            val writer = activeWriter ?: return@withLock false
             runCatching {
                 writer.write(line)
                 writer.flush()
-            }.onFailure { error ->
+                true
+            }.getOrElse { error ->
                 app.stateStore.addLog(
                     "Gửi lỗi",
                     error.message ?: "Không gửi được gói tin",
                     isError = true
                 )
                 runCatching { activeClientSocket?.close() }
+                false
             }
         }
     }
@@ -382,11 +479,26 @@ class HostBluetoothService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val clipboardIntent = Intent(this, ClipboardReadActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val clipboardPendingIntent = PendingIntent.getActivity(
+            this,
+            1,
+            clipboardIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
             .setContentTitle(getString(R.string.app_name))
             .setContentText(statusText)
             .setContentIntent(pendingIntent)
+            .addAction(
+                android.R.drawable.ic_menu_share,
+                "Gửi Clipboard",
+                clipboardPendingIntent
+            )
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .build()
